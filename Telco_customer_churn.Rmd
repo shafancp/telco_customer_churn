@@ -1,0 +1,596 @@
+---
+title: "Customer Churn Prediction"
+author: "Mohamed Shafan"
+date: "2025-08-31"
+output:
+  pdf_document: 
+      latex_engine: xelatex
+  html_document: default
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+library(pROC)
+library(dplyr)
+library(knitr)
+library(ggplot2)
+library(ggcorrplot)
+library(caret)
+library(smotefamily)
+```
+
+In this project, we analyze the **Telco Customer Churn dataset** to identify key factors that influence customer attrition and build predictive models that can help the company take proactive retention measures.  
+
+The main objectives of this study are:
+
+1. **Data Exploration & Preprocessing** – Handle missing values, encode categorical variables, and scale numerical features.  
+2. **Exploratory Data Analysis (EDA)** – Identify patterns and relationships between customer attributes and churn.  
+3. **Modeling** – Train multiple machine learning models (Logistic Regression, Random Forest, and SVM) to predict churn.  
+4. **Model Evaluation** – Compare models using accuracy, sensitivity, specificity, AUC, and business cost analysis.  
+5. **Business Insights** – Recommend the optimal probability threshold to minimize financial loss from missed churners and unnecessary retention campaigns.  
+
+By the end of this project, we aim to provide both **statistical insights** and **business-oriented recommendations** to improve customer retention strategies.
+
+```{r}
+df = read.csv("WA_Fn-UseC_-Telco-Customer-Churn.csv")
+head(df)
+```
+
+```{r}
+str(df)
+```
+```{r}
+summary(df)
+```
+
+```{r}
+dim(df)
+```
+
+## Dataset Overview
+
+- The dataset contains **7043 rows** and **21 columns**.  
+- Out of the 21 columns, **17 are categorical** (character type) and the rest are numeric.  
+- This means most of the features are non-numeric, so they will need to be encoded later for modeling. 
+
+## Handling Missing Values
+
+```{r}
+colSums(is.na(df))
+```
+
+```{r}
+df$TotalCharges[is.na(df$TotalCharges)] <- median(df$TotalCharges, na.rm = TRUE)
+sum(is.na(df$TotalCharges))
+```
+
+Replaced Missing values in TotalCharges with median
+
+
+```{r}
+df$customerID <- NULL
+head(df)
+```
+Removed the column CustomerID.
+
+## Categorical to Numerical Values
+
+```{r}
+cat_cols <- names(df)[sapply(df, is.character)]
+lapply(df[cat_cols], unique)
+```
+```{r}
+df$gender <- ifelse(df$gender == 'Male',1,0)
+df$Partner <- ifelse(df$Partner == 'Yes',1,0)
+df$Dependents <- ifelse(df$Dependents == 'Yes',1,0)
+df$PhoneService <- ifelse(df$PhoneService == 'Yes',1,0)
+df$PaperlessBilling <- ifelse(df$PaperlessBilling == 'Yes',1,0)
+df$Churn <- ifelse(df$Churn == 'Yes',1,0)
+
+```
+
+```{r}
+multi_cols <- c("MultipleLines", "InternetService", "OnlineSecurity","OnlineBackup","DeviceProtection","TechSupport","StreamingTV","StreamingMovies","Contract",
+                "PaymentMethod")
+
+for (col in multi_cols) {
+  dummies <- model.matrix(~ get(col) - 1, data = df)
+  colnames(dummies) <- gsub("get\\(col\\)", col, colnames(dummies))
+  df <- cbind(df, dummies)
+  df[[col]] <- NULL
+}
+```
+
+```{r}
+str(df)
+```
+## Visualising Data
+
+```{r}
+ggplot(df, aes(x = tenure, fill = factor(Churn))) +
+  geom_histogram(position = "dodge", bins = 30) +
+  labs(fill = "Churn")
+
+```
+
+### Insight 1: Tenure vs Churn
+
+From the churn vs tenure plot, we can observe that:
+
+- Customers with **short tenure** (recently joined) have a **higher probability of churning**.
+- Customers with **longer tenure** tend to **stay with the company**, indicating loyalty over time.
+
+> Interpretation: People who stay longer are less likely to leave, while new customers are more likely to churn.
+
+
+```{r}
+ggplot(df, aes(x = factor(Churn), y = MonthlyCharges, fill = factor(Churn))) +
+  geom_boxplot() +
+  labs(x = "Churn", y = "Monthly Charges")
+
+```
+
+### Insight 2: Monthly Charges vs Churn
+
+From the churn vs monthly charges boxplot, we observe:
+
+- Customers with **lower monthly charges** tend to have a **higher probability of churning**.
+- Customers with **higher monthly charges** are more likely to **stay with the company**.
+
+> Interpretation: Higher-paying customers appear to be more engaged or satisfied, whereas lower-paying customers may leave more easily.
+
+```{r, fig.width=12, fig.height=12, dpi=300}
+
+numeric_cols <- sapply(df, is.numeric)
+df_num <- df[, numeric_cols]
+df_num <- df_num[, apply(df_num, 2, var) != 0]
+
+# Correlation matrix
+corr_matrix <- cor(df_num)
+
+# Plot heatmap
+ggcorrplot(
+  corr_matrix,
+  hc.order = TRUE,
+  type = "lower",
+  lab = FALSE,
+  tl.cex = 10,
+  tl.col = "black",
+  tl.srt = 90,
+  colors = c("#6D9EC1", "white", "#E46726")
+)
+
+```
+```{r, warning=FALSE}
+
+numeric_cols <- sapply(df, is.numeric)
+corr_matrix <- cor(df[, numeric_cols])
+churn_corr <- corr_matrix[,"Churn"]
+churn_corr_sorted <- sort(churn_corr, decreasing = TRUE)
+
+# Display top correlations
+head(churn_corr_sorted, 10)
+
+```
+```{r}
+top_corr <- data.frame(
+  Feature = names(churn_corr_sorted),
+  Correlation = churn_corr_sorted
+)
+
+ggplot(top_corr[2:11,], aes(x = reorder(Feature, Correlation), y = Correlation)) +
+  geom_bar(stat = "identity", fill = "steelblue") +
+  coord_flip() +
+  labs(title = "Top Features Correlated with Churn", x = "Feature", y = "Correlation")
+
+```
+
+### Insight 3: Correlation Analysis with Churn
+
+From the correlation heatmap and the top correlated features with Churn, we can observe:
+
+- Features **positively correlated** with churn (higher value → higher chance of leaving) include:  
+  - `ContractMonth-to-month` (0.405)  
+  - `OnlineSecurityNo` (0.343)  
+  - `TechSupportNo` (0.337)  
+  - `InternetServiceFiber optic` (0.308)  
+  - `PaymentMethodElectronic check` (0.302)  
+  - `OnlineBackupNo` (0.268)  
+  - `DeviceProtectionNo` (0.252)  
+  - `MonthlyCharges` (0.193)  
+  - `PaperlessBilling` (0.192)
+
+- Features **negatively correlated** with churn (higher value → lower chance of leaving) include:  
+  - `ContractTwo year`  
+  - `Tenure`  
+  - Other long-term service indicators  
+
+> Interpretation: Customers on **month-to-month contracts**, with **no additional services** or **electronic check payments**, are more likely to churn.  
+> Long-tenure customers or those on **two-year contracts** are less likely to leave.
+
+## Split Dataset
+
+```{r}
+set.seed(123)
+trainIndex <- createDataPartition(df$Churn, p = 0.7, list = FALSE)
+train <- df[trainIndex, ]
+test <- df[-trainIndex, ]
+
+```
+
+```{r}
+
+num_cols <- c("tenure", "MonthlyCharges", "TotalCharges")
+
+# Apply scaling only on train, then use same transformation on test
+preProcValues <- preProcess(train[, num_cols], method = c("center", "scale"))
+
+train_scaled <- train
+train_scaled[, num_cols] <- predict(preProcValues, train[, num_cols])
+
+test_scaled <- test
+test_scaled[, num_cols] <- predict(preProcValues, test[, num_cols])
+
+train_scaled$Churn <- as.factor(train_scaled$Churn)
+test_scaled$Churn  <- as.factor(test_scaled$Churn)
+```
+
+### Logistic Regression
+
+```{r}
+set.seed(123)
+
+log_model <- train(
+  Churn ~ ., 
+  data = train_scaled,
+  method = "glm",
+  family = "binomial",
+  trControl = trainControl(method = "cv", number = 10)
+)
+
+print(log_model)
+predictions <- predict(log_model, newdata = test_scaled)
+confusionMatrix(predictions, test_scaled$Churn)
+
+```
+
+### Random Forest
+
+```{r}
+rf_model <- train(
+  Churn ~ ., 
+  data = train_scaled,       
+  method = "rf",
+  trControl = trainControl(method = "cv", number = 10)
+)
+
+
+print(rf_model)
+pred_rf <- predict(rf_model, newdata = test_scaled)
+confusionMatrix(pred_rf, test_scaled$Churn)
+```
+
+### Support Vector Machine
+
+```{r}
+svm_model <- train(
+  Churn ~ ., 
+  data = train_scaled, 
+  method = "svmRadial",
+  trControl = trainControl(method = "cv", number = 10),
+  tuneLength = 5
+)
+
+svm_pred <- predict(svm_model, test_scaled)
+confusionMatrix(svm_pred, test_scaled$Churn)
+```
+
+# Model Comparison and Insights
+
+We tested three classification models to predict customer churn: **Logistic Regression, Random Forest, and Support Vector Machine (SVM)**.  
+Below is the performance comparison.
+
+---
+
+## Model Performance Summary
+
+| Model                  | Accuracy | Kappa   | Sensitivity | Specificity | Balanced Accuracy |
+|------------------------|----------|---------|------------|-------------|-----------------|
+| Generalized Linear Model (GLM) | 0.8134   | 0.4741  | 0.8954     | 0.5601      | 0.7277          |
+| Random Forest (RF)     | 0.8059   | 0.3985  | 0.9317     | 0.4167      | 0.6742          |
+| Support Vector Machine (SVM) | 0.8116   | 0.4569  | 0.9041     | 0.5252      | 0.7147          |
+
+## Insights
+
+1. **Accuracy**:
+   - GLM has the highest overall accuracy (0.8134), slightly higher than SVM (0.8116) and RF (0.8059).  
+   - All models outperform the No Information Rate (0.7557), indicating meaningful prediction.
+
+2. **Kappa** (agreement beyond chance):
+   - GLM leads with 0.4741, followed by SVM (0.4569), then RF (0.3985).  
+   - Indicates moderate agreement for GLM and SVM; RF shows lower agreement despite high sensitivity.
+
+3. **Sensitivity vs Specificity**:
+   - **Sensitivity** (ability to detect class 0) is highest in RF (0.9317), then SVM (0.9041), then GLM (0.8954).  
+   - **Specificity** (ability to detect class 1) is highest in GLM (0.5601), then SVM (0.5252), and lowest in RF (0.4167).  
+   - RF is strongly biased towards predicting the majority class (0), resulting in high sensitivity but poor specificity.
+
+4. **Balanced Accuracy**:
+   - GLM (0.7277) outperforms SVM (0.7147) and RF (0.6742), showing better trade-off between sensitivity and specificity.
+
+5. **Precision / Pos Pred Value**:
+   - GLM and SVM have similar positive predictive value (~0.85–0.86).  
+   - RF slightly lower at 0.8317 due to overprediction of the majority class.
+
+### Summary
+
+- **GLM**: Best balanced model with moderate Kappa, good sensitivity and specificity, highest balanced accuracy.  
+- **SVM**: Slightly lower than GLM but performs reasonably well; can be considered if non-linear separation is needed.  
+- **Random Forest**: High sensitivity but poor specificity; tends to overpredict the majority class. Not ideal if class 1 detection is important.  
+
+## Balancing Dataset (SMOTE)
+
+```{r}
+X <- train_scaled[, -which(names(train_scaled) == "Churn")]
+y <- train_scaled$Churn
+y <- as.factor(y)
+
+# Apply SMOTE
+smote_result <- SMOTE(X, y, K = 5, dup_size = 2)
+
+# Combine original and synthetic data
+train_balanced <- smote_result$data
+colnames(train_balanced)[ncol(train_balanced)] <- "Churn"
+
+train_balanced$Churn <- as.factor(train_balanced$Churn)
+table(train_balanced$Churn)
+```
+
+```{r}
+set.seed(123)
+log_model_new <- train(
+  Churn ~ ., 
+  data = train_balanced,
+  method = "glm",
+  family = "binomial",
+  trControl = trainControl(method = "cv", number = 10)
+)
+# Model summary
+print(log_model)
+
+# Predictions
+predictions <- predict(log_model_new, newdata = test_scaled)
+
+# Confusion Matrix
+confusionMatrix(predictions, test_scaled$Churn)
+
+```
+## GLM Model Comparison: Before vs After SMOTE
+
+We compared the performance of a Generalized Linear Model (GLM) before and after applying SMOTE to handle class imbalance.
+
+### Key Metrics
+
+| Metric                   | Before SMOTE | After SMOTE | Observation |
+|---------------------------|-------------|------------|-------------|
+| Accuracy                  | 0.8134      | 0.7391     | Accuracy decreased after SMOTE due to balancing classes. |
+| Kappa                     | 0.4741      | 0.4305     | Slight drop in agreement beyond chance. |
+| Sensitivity (Class 0)     | 0.8954      | 0.7124     | Sensitivity for majority class decreased. |
+| Specificity (Class 1)     | 0.5601      | 0.8217     | Detection of minority class improved significantly. |
+| Positive Predictive Value | 0.8629      | 0.9251     | When predicting 0, more predictions are correct after SMOTE. |
+| Negative Predictive Value | 0.6338      | 0.4802     | Precision for minority class decreased. |
+| Balanced Accuracy         | 0.7277      | 0.7671     | Balanced performance across classes improved. |
+
+### Confusion Matrices
+
+**Before SMOTE:**
+
+| Prediction \ Reference | 0   | 1   |
+|-----------------------|-----|-----|
+| 0                     | 1429| 227 |
+| 1                     | 167 | 289 |
+
+**After SMOTE:**
+
+| Prediction \ Reference | 0   | 1   |
+|-----------------------|-----|-----|
+| 0                     | 1137| 92  |
+| 1                     | 459 | 424 |
+
+### Summary
+
+- **Before SMOTE:** High overall accuracy and sensitivity for majority class, but poor detection of minority class.  
+- **After SMOTE:** Better balanced accuracy and minority class detection, but lower overall accuracy and sensitivity for majority class.  
+
+> SMOTE improved the model’s ability to detect minority class instances at the cost of some majority class performance, which is expected in imbalanced classification scenarios.
+
+## ROC & AUC
+
+```{r}
+# Get probability predictions
+prob_glm <- predict(log_model_new, newdata = test_scaled, type = "prob")[,2]
+prob_rf <- predict(rf_model, newdata = test_scaled, type = "prob")[,2]
+
+# True labels
+test_labels <- as.numeric(as.character(test_scaled$Churn))
+
+# ROC and AUC
+roc_glm <- roc(test_labels, prob_glm)
+roc_rf <- roc(test_labels, prob_rf)
+
+auc_scores <- data.frame(
+  Model = c("GLM", "Random Forest"),
+  AUC = c(round(auc(roc_glm), 4), round(auc(roc_rf), 4))
+)
+
+kable(auc_scores, caption = "AUC Scores for Models")
+
+```
+
+```{r}
+# ROC plot
+plot(roc_glm, col = "blue", main = "ROC Curves Comparison", lwd = 2)
+plot(roc_rf, col = "red", add = TRUE, lwd = 2)
+legend("bottomright", 
+       legend = c(paste("GLM (AUC =", round(auc(roc_glm), 3), ")"),
+                  paste("RF (AUC =", round(auc(roc_rf), 3), ")")),
+       col = c("blue", "red"), 
+       lwd = 2)
+```
+
+- **GLM AUC**: 0.848 → stronger ability to distinguish churners from non-churners.  
+- **Random Forest AUC**: 0.829 → slightly weaker than GLM.  
+- Both models perform well, but **GLM is more discriminative**.
+
+## Optimal Thresholds (Youden’s J)
+
+```{r}
+# Optimal thresholds (Youden's J)
+optimal_thresholds <- data.frame(
+  Model = c("GLM", "Random Forest"),
+  OptimalThreshold = c(
+    coords(roc_glm, "best", ret = "threshold")$threshold,
+    coords(roc_rf, "best", ret = "threshold")$threshold
+  )
+)
+
+kable(optimal_thresholds, caption = "Optimal Probability Thresholds")
+
+```
+
+
+- **GLM**: Optimal threshold ≈ **0.518**.  
+- **Random Forest**: Optimal threshold ≈ **0.177**.  
+- GLM requires a higher probability to classify as churn, while RF predicts churn at a much lower threshold 
+
+## Fixed Threshold Analysis (GLM)
+
+```{r}
+# Fixed threshold analysis
+thresholds <- seq(0.2, 0.7, by = 0.1)
+results <- data.frame()
+
+# Calculate metrics for each threshold
+for(thresh in thresholds) {
+  pred_class <- ifelse(prob_glm > thresh, 1, 0)
+  cm <- table(Predicted = pred_class, Actual = test_labels)
+  
+  # Print confusion matrix for debugging
+  cat("Threshold:", thresh, "\n")
+  print(cm)
+  cat("\n")
+  
+  # Handle different confusion matrix dimensions safely
+  if(nrow(cm) == 2 && ncol(cm) == 2) {
+    # Full 2x2 matrix
+    TN <- cm[1,1]  # True Negatives (predicted 0, actual 0)
+    FP <- cm[1,2]  # False Positives (predicted 0, actual 1) 
+    FN <- cm[2,1]  # False Negatives (predicted 1, actual 0)
+    TP <- cm[2,2]  # True Positives (predicted 1, actual 1)
+  } else {
+    # Handle incomplete matrices
+    # Count actual occurrences
+    n_actual_0 <- sum(test_labels == 0)
+    n_actual_1 <- sum(test_labels == 1)
+    n_pred_0 <- sum(pred_class == 0)
+    n_pred_1 <- sum(pred_class == 1)
+    
+    # Calculate from available information
+    if(all(pred_class == 0)) {
+      # All predictions are 0
+      TN <- n_actual_0
+      FP <- 0
+      FN <- n_actual_1
+      TP <- 0
+    } else if(all(pred_class == 1)) {
+      # All predictions are 1
+      TN <- 0
+      FP <- n_actual_0
+      FN <- 0
+      TP <- n_actual_1
+    } else {
+      # Mixed predictions - extract from confusion matrix
+      TN <- ifelse("0" %in% rownames(cm) && "0" %in% colnames(cm), cm["0","0"], 0)
+      FP <- ifelse("0" %in% rownames(cm) && "1" %in% colnames(cm), cm["0","1"], 0)
+      FN <- ifelse("1" %in% rownames(cm) && "0" %in% colnames(cm), cm["1","0"], 0)
+      TP <- ifelse("1" %in% rownames(cm) && "1" %in% colnames(cm), cm["1","1"], 0)
+    }
+  }
+  
+  # Calculate metrics
+  sensitivity <- ifelse((TP + FN) > 0, TP / (TP + FN), 0)
+  specificity <- ifelse((TN + FP) > 0, TN / (TN + FP), 0)
+  precision <- ifelse((TP + FP) > 0, TP / (TP + FP), 0)
+  
+  results <- rbind(results, data.frame(
+    Threshold = thresh,
+    Sensitivity = round(sensitivity, 3),
+    Specificity = round(specificity, 3),
+    Precision = round(precision, 3),
+    TruePositives = TP,
+    FalsePositives = FP,
+    TrueNegatives = TN,
+    FalseNegatives = FN,
+    MissedChurners = FN,
+    FalseAlarms = FP
+  ))
+}
+```
+
+- As threshold ↑:
+  - **Sensitivity ↓** (fewer churners detected).  
+  - **Specificity ↑** (fewer false churn predictions).  
+  - **Precision ↑** (predicted churners are more likely correct).  
+- Example:
+  - At **0.2 threshold**: Sensitivity = 0.970, but many false alarms (875).  
+  - At **0.7 threshold**: Sensitivity = 0.577, but far fewer false alarms (232).
+  
+
+## Business Cost Analysis
+- Assumptions:  
+  - Campaign cost per customer = $50.  
+  - Lost revenue per missed churner = $1000. 
+  
+```{r}
+
+# Business cost analysis
+campaign_cost <- 50
+lost_value <- 1000
+
+results <- results %>%
+  mutate(
+    CampaignCost = FalseAlarms * campaign_cost,
+    LostRevenue = MissedChurners * lost_value,
+    TotalCost = CampaignCost + LostRevenue
+  )
+
+# Display results
+print(results %>% select(Threshold, Sensitivity, Specificity, Precision, 
+                        FalseAlarms, MissedChurners, TotalCost))
+
+```
+
+- Total costs at different thresholds:
+  - **0.2** → $876,100 (too many false alarms).  
+  - **0.5** → $346,200.  
+  - **0.7** → $242,000 (lowest total cost).  
+
+```{r}
+# Find optimal threshold
+best_idx <- which.min(results$TotalCost)
+cat("\nOptimal business threshold:", results$Threshold[best_idx], 
+    "with total cost: $", format(results$TotalCost[best_idx], big.mark = ","), "\n")
+
+# Sanity check
+cat("\nSanity Check - Total test samples:", length(test_labels))
+cat("\nActual churners (1s):", sum(test_labels == 1))
+cat("\nActual non-churners (0s):", sum(test_labels == 0))
+```
+**Optimal Business Threshold = 0.7**  
+- This threshold balances marketing costs with churn prevention costs, minimizing financial loss.
+
+## Summary
+- **GLM outperforms Random Forest** on discrimination (AUC).  
+- From a **business perspective**, using a **higher threshold (0.7)** is more cost-effective than default 0.5.  
+- This reduces unnecessary marketing campaigns while still catching a meaningful portion of churners.  
+
